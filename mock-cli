@@ -1,0 +1,145 @@
+#!/bin/bash
+
+MOCK_CLI_VERSION="v0.0.2"
+COPYRIGHT_INFO="Copyright (c) James Mortensen, 2023, 2025 MIT License"
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  EXIT="return"
+else
+  echo "mock-cli: ERROR: Script is being executed. Script must be sourced with 'source' or '.' preceding the script executable."
+  echo "usage: . mock-cli [-ursv] | [CMD_TO_MOCK_OR_SPY] [EXPECTED_ARGUMENTS|[...]]"
+  echo "For more details and example, run '. mock-cli -h' (note the '.' before the command)"
+  EXIT="exit 1"
+  $EXIT
+fi
+
+if [ "$1" = "-h" ] || [ "$1" = "--help" ] || [ -z "$1" ] ; then
+  echo "Creates a mock of a CLI tool where actual arguments passed at runtime must match the values declared by mocking."
+  echo ""
+  echo "Usage:" 
+  echo ". mock-cli [CMD_TO_MOCK_OR_SPY] [EXPECTED_ARGUMENTS|[...]] | [-ursvh]"
+  echo ""
+  echo "    -h | --help          Help (this output)"
+  echo ""
+  echo "    -r | --reload-mocks  Reload all existing stored mocks"
+  echo ""
+  echo "    -u | --unload-mocks  Unload all existing stored mocks"
+  echo ""
+  echo "    -s | --show-mocks    Show all existing stored mocks"
+  echo ""
+  echo "    -v | --version       Output version information"
+  echo ""
+  echo "    CMD_TO_MOCK_OR_SPY   The name of the command line tool to be mocked"
+  echo ""
+  echo "    [EXPECTED_ARGUMENTS ...]  The expected arguments to be passed to the mocked command"
+  echo ""
+  echo "Example:"
+  echo ". mock-cli vday 2 14 2023"
+  echo ""
+  echo "The example creates a mock where we expect vday to be called with the arguments '2 14 2023'. If arguments don't match, the step fails:"
+  echo "vday 1 -> Fails"
+  echo "vday 2 14 2023 -> Passes"
+  echo ""
+  echo "Mocks are stored in $HOME/.mock-bin-dir and location can be overridden by setting the MOCK_BIN_DIR environment variable."
+  echo ""
+
+  echo "$MOCK_CLI_VERSION, $COPYRIGHT_INFO"
+  $EXIT
+elif [ "$1" = "-v" ] || [ "$1" = "--version" ]; then
+  echo "$MOCK_CLI_VERSION, $COPYRIGHT_INFO"
+  $EXIT
+fi
+
+#####################################################################################
+# Default dir for generated mocked scripts is $HOME/.mock-bin-dir but this can be
+# overridden by setting the MOCK_BIN_DIR environment variable. This could potentially
+# be useful for creating different groups of mocks for different applications.
+#####################################################################################
+MOCK_BIN_DIR=${MOCK_BIN_DIR:-$HOME/.mock-bin-dir}
+if [ ! -d "$MOCK_BIN_DIR" ]; then
+  echo "$MOCK_BIN_DIR not found. Creating directory..."
+  mkdir $MOCK_BIN_DIR
+fi
+
+
+#####################################################################################
+# Add the $MOCK_BIN_DIR to the system $PATH
+#####################################################################################
+MOCK_BIN_DIR_IN_PATH=`echo $PATH | grep $MOCK_BIN_DIR`
+if [ "$?" != "0" ]; then
+  echo "Adding $MOCK_BIN_DIR to system path"
+  export PATH=$MOCK_BIN_DIR:$PATH
+fi
+
+
+#####################################################################################
+# If --unload-mocks or --reload-mocks are passed in as the first argument, do a 
+# quick reload or unload of all of the mocked aliases.
+#####################################################################################
+if [ "$1" = "--unload" ] || [ "$1" = "-u" ] || [ "$1" = "--unload-mocks" ]; then
+  echo "Unloading mocks. Run 'mock-cli --reload-mocks' to reload existing mocks"
+  . $MOCK_BIN_DIR/unload-mocks.sh
+  $EXIT
+elif [ "$1" = "--reload" ] || [ "$1" = "-r" ] || [ "$1" = "--reload-mocks" ]; then
+  echo "Reloading mocks. Run 'mock-cli --unload-mocks' to reload existing mocks"
+  . $MOCK_BIN_DIR/reload-mocks.sh
+  $EXIT
+elif [ "$1" = "--show" ] || [ "$1" = "-s" ] || [ "$1" = "--show-mocks" ]; then
+  echo "List of existing mocks: "
+  cat $MOCK_BIN_DIR/reload-mocks.sh
+  $EXIT
+fi
+
+
+MOCK_CMD="$1"
+EXPECTED_ARGS="${@:2}"
+SHELL_CMD=bash
+
+
+#####################################################################################
+# Generate the mock shell script with the CMD and EXPECTED_ARGS
+#####################################################################################
+echo "Generating mock for cmd $MOCK_CMD and expecting arguments: $EXPECTED_ARGS"
+
+cat <<"EOF" | sed 's/\[\[MOCK_CMD\]\]/'"$MOCK_CMD"'/g' | sed 's/\[\[EXPECTED_ARGS\]\]/'"$EXPECTED_ARGS"'/g' > "$MOCK_BIN_DIR/$MOCK_CMD"__mock.sh 
+MOCK_CMD="[[MOCK_CMD]]"
+EXPECTED="[[EXPECTED_ARGS]]"
+ACTUAL="$@"
+
+if [[ "$ACTUAL" == "$EXPECTED" ]]; then
+    echo "$MOCK_CMD run with expected input values"
+    echo "Step Passes"
+else
+    echo "Error: $MOCK_CMD run with different values than expected"
+    echo "  Expected: $EXPECTED"
+    echo "    Actual: $ACTUAL"
+    echo "Step Failed!"
+    exit 1
+fi
+EOF
+
+
+#####################################################################################
+# Create alias to seamlessly replace the mocked CLI tool 
+#####################################################################################
+echo "Creating alias... to remove, run 'unalias $MOCK_CMD'"
+echo "Or run mock-cli.sh --unload-mocks to clear all mocked aliases..."
+alias $MOCK_CMD=$SHELL_CMD" "$MOCK_BIN_DIR/$MOCK_CMD"__mock.sh"
+
+
+#####################################################################################
+# Make sure unload/reload files exist to avoid errors
+#####################################################################################
+touch $MOCK_BIN_DIR/unload-mocks.sh
+touch $MOCK_BIN_DIR/reload-mocks.sh
+
+#####################################################################################
+# Add alias and unalias commands to unload/reload scripts for fast unload and reload
+# without needing to regenerate the mocked commands.
+#####################################################################################
+if ! grep -E -q "^unalias[[:space:]]+$MOCK_CMD([[:space:]]*#.*)?$" "$MOCK_BIN_DIR/unload-mocks.sh"; then
+  echo "unalias $MOCK_CMD" >> $MOCK_BIN_DIR/unload-mocks.sh
+fi
+if ! grep -E -q "^alias[[:space:]]+$MOCK_CMD([[:space:]]*#.*)?$" "$MOCK_BIN_DIR/reload-mocks.sh"; then
+  echo "alias $MOCK_CMD=\""$SHELL_CMD $MOCK_BIN_DIR/$MOCK_CMD"__mock.sh\"" >> $MOCK_BIN_DIR/reload-mocks.sh
+fi
